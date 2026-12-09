@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.5.2] - 2026-12-09
+
+### Changed
+- Picks up game-common 1.26.0: sub-second timers, board-zoom drags
+  that add up.
+- Thick grid lines (Display setting): the interior grid lines are drawn in
+  a darker grey, so they show on the dark squares too (they had the dark
+  squares' own grey). Thin grid lines draw exactly as before.
+
 ## [1.5.1] - 2026-12-09
 
 ### Changed

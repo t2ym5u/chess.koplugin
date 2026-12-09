@@ -24,6 +24,7 @@ local SQ_LASTMOV = Blitbuffer.COLOR_GRAY_B
 local DOT_COLOR  = Blitbuffer.COLOR_GRAY_3
 local SUGGEST    = Blitbuffer.COLOR_BLACK   -- frame of a suggested move's squares
 local SUGGEST_IN = Blitbuffer.COLOR_WHITE   -- its inner lining
+local GRID_THICK = Blitbuffer.COLOR_GRAY_5    -- interior lines, Display: thick lines
 
 -- ---------------------------------------------------------------------------
 -- EchecsBoardWidget
@@ -193,10 +194,12 @@ function EchecsBoardWidget:paintTo(bb, x, y)
     bb:paintRect(gx,      gy,      t, gs, Blitbuffer.COLOR_BLACK)
     bb:paintRect(gx+gs-t, gy,      t, gs, Blitbuffer.COLOR_BLACK)
 
-    -- Interior grid lines
+    -- Interior grid lines. GRAY_9 is the dark squares' own grey: with thick
+    -- lines (t > 1) they take a darker grey, else they stay invisible there.
+    local grid = t > 1 and GRID_THICK or Blitbuffer.COLOR_GRAY_9
     for i = 1, 7 do
-        bb:paintRect(gx + math.floor(i * cw), gy, t, gs, Blitbuffer.COLOR_GRAY_9)
-        bb:paintRect(gx, gy + math.floor(i * ch), gs, t, Blitbuffer.COLOR_GRAY_9)
+        bb:paintRect(gx + math.floor(i * cw), gy, t, gs, grid)
+        bb:paintRect(gx, gy + math.floor(i * ch), gs, t, grid)
     end
 
     -- Rank / file labels, drawn outside the grid in the reserved margin
