@@ -186,16 +186,17 @@ function EchecsBoardWidget:paintTo(bb, x, y)
         end
     end
 
-    -- Board border
-    bb:paintRect(gx,      gy,      gs, 1, Blitbuffer.COLOR_BLACK)
-    bb:paintRect(gx,      gy+gs-1, gs, 1, Blitbuffer.COLOR_BLACK)
-    bb:paintRect(gx,      gy,      1, gs, Blitbuffer.COLOR_BLACK)
-    bb:paintRect(gx+gs-1, gy,      1, gs, Blitbuffer.COLOR_BLACK)
+    -- Board border (Display setting: thick lines, self:lineWidth)
+    local t = self:lineWidth(1)
+    bb:paintRect(gx,      gy,      gs, t, Blitbuffer.COLOR_BLACK)
+    bb:paintRect(gx,      gy+gs-t, gs, t, Blitbuffer.COLOR_BLACK)
+    bb:paintRect(gx,      gy,      t, gs, Blitbuffer.COLOR_BLACK)
+    bb:paintRect(gx+gs-t, gy,      t, gs, Blitbuffer.COLOR_BLACK)
 
     -- Interior grid lines
     for i = 1, 7 do
-        bb:paintRect(gx + math.floor(i * cw), gy, 1, gs, Blitbuffer.COLOR_GRAY_9)
-        bb:paintRect(gx, gy + math.floor(i * ch), gs, 1, Blitbuffer.COLOR_GRAY_9)
+        bb:paintRect(gx + math.floor(i * cw), gy, t, gs, Blitbuffer.COLOR_GRAY_9)
+        bb:paintRect(gx, gy + math.floor(i * ch), gs, t, Blitbuffer.COLOR_GRAY_9)
     end
 
     -- Rank / file labels, drawn outside the grid in the reserved margin
