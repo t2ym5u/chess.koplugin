@@ -11,6 +11,8 @@
 -- ---------------------------------------------------------------------------
 
 local UIManager = require("ui/uimanager")
+local ok_log, logger = pcall(require, "logger")
+if not ok_log or type(logger) ~= "table" then logger = { warn = function() end } end
 
 local _dir = debug.getinfo(1, "S").source:sub(2):match("(.*[/\\])") or "./"
 local function lrequire(name)
@@ -25,6 +27,15 @@ local PGN        = lrequire("pgn")
 
 local HANDSHAKE_TIMEOUT_SEC = 3
 local POLL_INTERVAL         = 0.1
+-- A search gets its movetime plus this much before the watchdog gives up on
+-- it (the reader is slow and the engine may answer a little late).
+local WATCHDOG_GRACE_SEC    = 2
+-- After "quit", how long the engine has to exit on its own before it is
+-- killed (checked every REAP_INTERVAL).
+local REAP_INTERVAL         = 0.2
+local REAP_TRIES            = 5
+
+local MOVETIME_MS = { easy = 500, medium = 1500, hard = 4000 }
 
 local PROMO_LETTER_FROM_PTYPE = { [2] = "r", [3] = "n", [4] = "b", [5] = "q" }
 local PTYPE_FROM_PROMO_LETTER = { q = 5, r = 2, b = 4, n = 3 }
@@ -39,6 +50,9 @@ function EngineUCI:new(binary_path)
     o.options = {}
     o.pending_callback = nil
     o._reader_running = false
+    o._carry = { buf = "" }   -- partial line between two reads
+    o._searches = 0           -- "go" sent whose "bestmove" has not come back yet
+    o._request_id = 0         -- bumped per request / cancel: stale watchdogs do nothing
     return o
 end
 
@@ -60,15 +74,46 @@ function EngineUCI:_send(line)
     if self.write_fd then UciProcess.writeLine(self.write_fd, line) end
 end
 
+-- Is there anything to read? Only during the handshake and while a search
+-- (a current one, or a cancelled one whose bestmove is still to drain) is
+-- running: an idle engine writes nothing, so nothing is polled between
+-- moves (a 0.1 s timer for the whole game cost battery for nothing).
+function EngineUCI:_needsPolling()
+    return self.read_fd ~= nil and (self.state == "starting" or self._searches > 0)
+end
+
 function EngineUCI:_startPolling()
     if self._reader_running then return end
     self._reader_running = true
     local function poll()
-        if not self.read_fd then self._reader_running = false; return end
-        UciProcess.pollLines(self.read_fd, function(line) self:_onLine(line) end)
+        if not self:_needsPolling() then self._reader_running = false; return end
+        local r = UciProcess.pollLines(self.read_fd, function(line) self:_onLine(line) end, self._carry)
+        if r == "eof" then
+            self._reader_running = false
+            self:_onEngineGone()
+            return
+        end
+        if not self:_needsPolling() then self._reader_running = false; return end
         UIManager:scheduleIn(POLL_INTERVAL, poll)
     end
     UIManager:scheduleIn(POLL_INTERVAL, poll)
+end
+
+-- The engine closed its output (it exited or crashed): a pending request
+-- goes through the watchdog's fallback at once; the engine is marked failed
+-- so the screen uses the built-in one from now on.
+function EngineUCI:_onEngineGone()
+    logger.warn("chess: UCI engine exited")
+    local cb = self.pending_callback
+    local was_starting = self.state == "starting"
+    self:stop()
+    self.state = "failed"
+    if cb then cb(nil, "timeout") end
+    if was_starting and self._on_ready then
+        local ready = self._on_ready
+        self._on_ready = nil
+        ready(false)
+    end
 end
 
 function EngineUCI:_onLine(line)
@@ -86,9 +131,15 @@ function EngineUCI:_onLine(line)
             if cb then cb(true) end
         end
     elseif line:find("^bestmove") then
+        -- Each "go" gets exactly one "bestmove", in order: while more than
+        -- one is outstanding, this one answers an older, cancelled (or
+        -- timed-out) search and must not reach the current request.
+        if self._searches > 0 then self._searches = self._searches - 1 end
+        if self._searches > 0 then return end
         local mv = line:match("^bestmove%s+(%S+)")
         local cb = self.pending_callback
         self.pending_callback = nil
+        self._request_id = self._request_id + 1   -- disarms the watchdog
         if cb then cb(mv) end
     end
 end
@@ -118,6 +169,8 @@ function EngineUCI:start(on_ready)
     end
 
     self.pid, self.read_fd, self.write_fd = pid, rfd, wfd
+    self._carry = { buf = "" }
+    self._searches = 0
     self.state = "starting"
     self._on_ready = on_ready
     self:_startPolling()
@@ -143,18 +196,46 @@ function EngineUCI:stop()
     if self.write_fd then pcall(function() UciProcess.writeLine(self.write_fd, "quit") end) end
     UciProcess.closeFd(self.read_fd)
     UciProcess.closeFd(self.write_fd)
+    local pid = self.pid
     self.pid, self.read_fd, self.write_fd = nil, nil, nil
     self.state = "unstarted"
     self.pending_callback = nil
+    self._searches = 0
+    self._carry = { buf = "" }
+    self._request_id = self._request_id + 1
+    self:_reap(pid)
+end
+
+-- Waits for the engine to exit after "quit" (and its stdin closed), without
+-- blocking KOReader: checked now, then every REAP_INTERVAL; still running
+-- after REAP_TRIES checks, it is killed. An exited child that is never
+-- waited for stays a zombie until KOReader exits.
+function EngineUCI:_reap(pid)
+    if not pid then return end
+    local tries = 0
+    local function check()
+        if UciProcess.reap(pid) then return end
+        tries = tries + 1
+        if tries > REAP_TRIES then
+            logger.warn("chess: UCI engine did not quit, killing it")
+            UciProcess.kill(pid, 9)
+            UciProcess.reap(pid, true)
+            return
+        end
+        UIManager:scheduleIn(REAP_INTERVAL, check)
+    end
+    check()
 end
 
 -- Cancels an in-flight requestMove (e.g. the user hit undo while the engine
--- was thinking) without killing the process itself.
+-- was thinking) without killing the process itself. Its bestmove still
+-- comes back (after "stop") and is dropped, since _searches counts it.
 function EngineUCI:cancelPending()
     if self.pending_callback then
         self:_send("stop")
         self.pending_callback = nil
     end
+    self._request_id = self._request_id + 1
 end
 
 function EngineUCI:onNewGame()
@@ -191,8 +272,11 @@ function EngineUCI:_uciToMove(board, uci_move)
     return nil
 end
 
--- difficulty: "easy" | "medium" | "hard". Uses UCI_Elo if the engine
--- advertises it (most modern Stockfish builds do), else a fixed movetime.
+-- difficulty: "easy" | "medium" | "hard". callback(move) gets the move (nil
+-- if the engine has none), or callback(nil, "timeout") when the engine did
+-- not answer in time or died: the caller then picks another engine. Uses
+-- UCI_Elo if the engine advertises it (most modern Stockfish builds do),
+-- else a fixed movetime.
 function EngineUCI:requestMove(board, difficulty, callback)
     if self.state ~= "ready" then callback(nil); return end
 
@@ -210,11 +294,30 @@ function EngineUCI:requestMove(board, difficulty, callback)
     if #uci_moves > 0 then position = position .. " moves " .. table.concat(uci_moves, " ") end
     self:_send(position)
 
-    self.pending_callback = function(uci_move)
+    local movetime = MOVETIME_MS[difficulty] or MOVETIME_MS.medium
+    self._request_id = self._request_id + 1
+    local id = self._request_id
+    self.pending_callback = function(uci_move, err)
+        if err then callback(nil, err) return end
         callback(self:_uciToMove(board, uci_move))
     end
-    local movetime = ({ easy = 500, medium = 1500, hard = 4000 })[difficulty] or 1500
+    self._searches = self._searches + 1
     self:_send(("go movetime %d"):format(movetime))
+    self:_startPolling()
+
+    -- Watchdog: no bestmove in time (engine stuck, line lost, reader too
+    -- slow) -> the search is stopped and the callback gets (nil, "timeout"),
+    -- so the screen plays this move with the built-in engine instead of
+    -- waiting forever. A late bestmove is then dropped (_searches).
+    UIManager:scheduleIn(movetime / 1000 + WATCHDOG_GRACE_SEC, function()
+        if self._request_id ~= id or not self.pending_callback then return end
+        logger.warn("chess: UCI engine gave no bestmove in time")
+        local cb = self.pending_callback
+        self.pending_callback = nil
+        self._request_id = self._request_id + 1
+        self:_send("stop")
+        cb(nil, "timeout")
+    end)
 end
 
 return EngineUCI

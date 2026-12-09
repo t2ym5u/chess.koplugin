@@ -28,6 +28,8 @@ return {
     ["Home"]                     = { fr = "Maison", es = "Inicio", de = "Start" },
     ["Connecting to Stockfish engine…"]  = { fr = "Connexion au moteur Stockfish…", es = "Conectando al motor Stockfish…", de = "Verbindung zur Stockfish-Engine…" },
     ["Stockfish engine activated."]      = { fr = "Moteur Stockfish activé.", es = "Motor Stockfish activado.", de = "Stockfish-Engine aktiviert." },
+    ["Stockfish did not answer, using the built-in engine."]
+                                  = { fr = "Stockfish n'a pas répondu, le moteur intégré joue ce coup.", es = "Stockfish no respondió, se usa el motor interno.", de = "Stockfish hat nicht geantwortet, die interne Engine wird verwendet." },
     ["Failed to connect to Stockfish engine. Falling back to the home engine."]
                                   = { fr = "Échec de connexion au moteur Stockfish. Retour au moteur maison.", es = "No se pudo conectar al motor Stockfish. Volviendo al motor interno.", de = "Verbindung zur Stockfish-Engine fehlgeschlagen. Rückgriff auf die interne Engine." },
     ["1 player (vs AI)"]         = { fr = "1 joueur (contre l'IA)", es = "1 jugador (contra la IA)", de = "1 Spieler (gegen KI)" },

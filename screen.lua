@@ -11,8 +11,10 @@ local function lrequire(name)
     return package.loaded[key]
 end
 
+local CenterContainer = require("ui/widget/container/centercontainer")
 local Font            = require("ui/font")
 local FrameContainer  = require("ui/widget/container/framecontainer")
+local Geom            = require("ui/geometry")
 local HorizontalGroup = require("ui/widget/horizontalgroup")
 local HorizontalSpan  = require("ui/widget/horizontalspan")
 local Size            = require("ui/size")
@@ -162,13 +164,28 @@ function EchecsScreen:buildLayout()
     self.status_text:setMaxWidth(controls_w)
     local controls = VerticalGroup:new{ align = "center", self.status_text }
 
-    self.clock_text = nil
+    self.clock_text, self.clock_frame = nil, nil
     if self.clock then
-        self.clock_text = TextWidget:new{ text = "", face = Font:getFace("smallinfofont") }
+        local face = Font:getFace("smallinfofont")
+        self.clock_text = TextWidget:new{ text = "", face = face }
         self.clock_text:setMaxWidth(controls_w)
+        -- The clock ticks every second and repaints only this frame
+        -- (repaintPart). Its size is fixed, as wide as the widest time
+        -- ("h:mm:ss" both sides), so a shorter text leaves no old pixels.
+        local widest = TextWidget:new{ text = "00:00:00 ⤆ 00:00:00", face = face }
+        local clock_size = widest:getSize()
+        widest:free()
+        self.clock_frame = FrameContainer:new{
+            bordersize = 0, padding = 0, margin = 0,
+            CenterContainer:new{
+                dimen = Geom:new{ w = math.min(controls_w, clock_size.w + Size.padding.default),
+                                  h = clock_size.h },
+                self.clock_text,
+            },
+        }
         controls[#controls + 1] = VerticalSpan:new{ width = Size.padding.small }
-        controls[#controls + 1] = self.clock_text
-        self:_updateClockDisplay()
+        controls[#controls + 1] = self.clock_frame
+        self:_setClockText()
     end
 
     controls[#controls + 1] = VerticalSpan:new{ width = Size.span.vertical_large }
@@ -361,7 +378,7 @@ end
 
 function EchecsScreen:onNewGame()
     self:cancelScheduled()            -- the old game's end message
-    self:_getEngine():cancelPending()  -- an AI move still pending belongs to the old game
+    self:_cancelAI()  -- an AI move still pending belongs to the old game
     self.board:reset()
     self._time_forfeit = nil
     if self.clock then
@@ -394,7 +411,7 @@ end
 -- ---------------------------------------------------------------------------
 
 function EchecsScreen:onUndo()
-    self:_getEngine():cancelPending()
+    self:_cancelAI()
     self:cancelScheduled()  -- a game-end message for the undone move
     -- Against the computer, undo back to a position where it is the human's
     -- move: usually the AI's reply and the human's move, only the human's
@@ -420,7 +437,7 @@ end
 -- ---------------------------------------------------------------------------
 
 function EchecsScreen:onRedo()
-    self:_getEngine():cancelPending()
+    self:_cancelAI()
     -- Symmetric to onUndo: against the computer, redo until it is the
     -- human's move again, or ask the AI for its move if none is left to redo.
     if not self.board:redoMove() then return end
@@ -452,19 +469,38 @@ function EchecsScreen:_getEngine()
             and self._uci_engine and self._uci_engine:isAvailable() then
         return self._uci_engine
     end
+    return self:_homeEngine()
+end
+
+-- The built-in engine, also the fallback when Stockfish does not answer.
+function EchecsScreen:_homeEngine()
     if not self._home_engine then self._home_engine = EngineHome:new() end
     return self._home_engine
+end
+
+-- Cancels a pending AI move, whichever engine is computing it (after a
+-- Stockfish timeout, the built-in engine is).
+function EchecsScreen:_cancelAI()
+    self:_getEngine():cancelPending()
+    if self._home_engine then self._home_engine:cancelPending() end
 end
 
 function EchecsScreen:triggerAI()
     if self.board.status ~= "playing" then return end
     self:updateStatus(_("AI is thinking..."))
     local diff = self.plugin:getSetting("difficulty", "medium")
-    self:_getEngine():requestMove(self.board, diff, function(move)
+    local function onMove(move, err)
         -- Re-checked: "2 players", a new game or a flag fall may have come
         -- in the meantime, or the screen may have been closed.
         if self.board.status ~= "playing" or self._time_forfeit or not self:_isAITurn()
                 or (UIManager.isWidgetShown and not UIManager:isWidgetShown(self)) then
+            return
+        end
+        if err == "timeout" then
+            -- Stockfish did not answer (stuck, crashed, or too slow on this
+            -- reader): this move comes from the built-in engine.
+            self:showMessage(_("Stockfish did not answer, using the built-in engine."))
+            self:_homeEngine():requestMove(self.board, diff, onMove)
             return
         end
         if move then
@@ -479,7 +515,8 @@ function EchecsScreen:triggerAI()
         if self.board.status ~= "playing" then
             self:onGameEnd()
         end
-    end)
+    end
+    self:_getEngine():requestMove(self.board, diff, onMove)
 end
 
 -- ---------------------------------------------------------------------------
@@ -614,18 +651,36 @@ function EchecsScreen:_createClock()
     self.clock = ChessClock:new{
         base_minutes      = base,
         increment_seconds = incr,
-        on_tick           = function() self:_updateClockDisplay() end,
+        on_tick           = function() self:_onClockTick() end,
         on_timeout        = function(color) self:_onClockTimeout(color) end,
     }
 end
 
-function EchecsScreen:_updateClockDisplay()
-    if not self.clock or not self.clock_text then return end
+function EchecsScreen:_setClockText()
+    if not self.clock or not self.clock_text then return false end
     local w = self.clock:formatTime(self.clock:getRemainingTime("w"))
     local b = self.clock:formatTime(self.clock:getRemainingTime("b"))
     local marker = (self.clock.turn == "w") and " ⤆ " or " ⤇ "
     self.clock_text:setText(w .. marker .. b)
-    UIManager:setDirty(self, function() return "ui", self.dimen end)
+    return true
+end
+
+-- Every second: only the clock's frame is repainted and refreshed ("fast").
+-- It used to repaint and refresh the whole screen (board and pieces) each
+-- second. Moves, undo, game end keep their full refresh.
+function EchecsScreen:_onClockTick()
+    if not self:_setClockText() then return end
+    if self.repaintPart then
+        self:repaintPart(self.clock_frame)
+    else   -- an older game-common (before ScreenBase:repaintPart)
+        UIManager:setDirty(self, function() return "ui", self.dimen end)
+    end
+end
+
+function EchecsScreen:_updateClockDisplay()
+    if self:_setClockText() then
+        UIManager:setDirty(self, function() return "ui", self.dimen end)
+    end
 end
 
 function EchecsScreen:_onClockTimeout(color)

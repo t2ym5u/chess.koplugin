@@ -2,6 +2,29 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.4.9] - 2026-12-09
+
+### Fixed
+- With the optional Stockfish engine, the computer could stop moving for
+  good: an answer cut in two by a read was lost, and the answer to a
+  search cancelled by Undo could be taken for the next move. Answers are
+  now read whole and stale ones are dropped.
+- When Stockfish does not answer in time (its thinking time plus 2 s) or
+  stops, the built-in engine plays that move and a short message says so,
+  instead of the game waiting forever.
+- Closing the game or switching back to the built-in engine now ends the
+  Stockfish process properly (it was left behind as a defunct process).
+
+### Changed
+- Picks up game-common 1.23.0: timers and play time stop while the reader
+  sleeps, and a saved game that can no longer be read offers to start a new
+  one instead of keeping the game from opening.
+- The chess clock refreshes only its own line every second, without
+  flashing, instead of redrawing the whole screen (board and pieces) each
+  second.
+- With Stockfish, the game no longer checks for the engine's output every
+  0.1 s for the whole game, only while the engine is thinking.
+
 ## [1.4.8] - 2026-12-09
 
 ### Fixed

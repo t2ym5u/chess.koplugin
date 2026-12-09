@@ -12,14 +12,47 @@
 
 local M = {}
 
-local ok_ffi, ffi = pcall(require, "ffi")
-if not ok_ffi then
-    function M.spawn() return nil, "ffi not available" end
-    function M.pollLines() end
+local ok_log, logger = pcall(require, "logger")
+if not ok_log or type(logger) ~= "table" then logger = { warn = function() end } end
+
+-- A line longer than this with no newline yet is dropped (an engine never
+-- sends one; this only bounds memory if it sends garbage).
+local MAX_CARRY = 65536
+
+-- Pure helper (no FFI, so it is unit-tested): appends `chunk` to the partial
+-- line kept in `carry.buf` and returns the complete lines, without their
+-- "\n" or "\r\n". What follows the last newline stays in carry.buf for the
+-- next read: a read stops at a byte count, not at a line end, so a line cut
+-- at the boundary (a `bestmove` among them) must not be lost.
+function M.splitLines(carry, chunk)
+    local data = (carry.buf or "") .. (chunk or "")
+    local lines = {}
+    local pos = 1
+    while true do
+        local nl = data:find("\n", pos, true)
+        if not nl then break end
+        local line = data:sub(pos, nl - 1)
+        if line:sub(-1) == "\r" then line = line:sub(1, -2) end
+        lines[#lines + 1] = line
+        pos = nl + 1
+    end
+    carry.buf = data:sub(pos)
+    if #carry.buf > MAX_CARRY then carry.buf = "" end
+    return lines
+end
+
+local function noFfi(why)
+    function M.spawn() return nil, why end
+    function M.pollLines() return 0 end
     function M.writeLine() end
     function M.closeFd() end
+    function M.reap() return true end
+    function M.kill() end
     return M
 end
+
+local ok_ffi, ffi = pcall(require, "ffi")
+if not ok_ffi then return noFfi("ffi not available") end
 
 local C = ffi.C
 
@@ -43,13 +76,12 @@ local ok_cdef = pcall(ffi.cdef, [[
     sighandler_t signal(int signum, sighandler_t handler);
 ]])
 
-if not ok_cdef then
-    function M.spawn() return nil, "ffi.cdef failed (not a POSIX platform?)" end
-    function M.pollLines() end
-    function M.writeLine() end
-    function M.closeFd() end
-    return M
-end
+if not ok_cdef then return noFfi("ffi.cdef failed (not a POSIX platform?)") end
+
+-- Separate, so a platform without it only loses the forced kill in stop.
+-- (LuaJIT accepts an identical function redeclaration, e.g. if KOReader's
+-- own ffi headers already declared it.)
+local has_kill = pcall(ffi.cdef, [[ int kill(int pid, int sig); ]])
 
 -- Writing to a pipe whose reader has already exited raises SIGPIPE, which by
 -- default *terminates this whole process* (not a catchable Lua error, so
@@ -59,8 +91,12 @@ end
 local SIGPIPE = 13
 pcall(function() C.signal(SIGPIPE, ffi.cast("sighandler_t", 1)) end)  -- 1 == SIG_IGN
 
-local POLLIN = 0x0001
-local BUF_SZ = 4096
+local POLLIN  = 0x0001
+local BUF_SZ  = 4096
+local WNOHANG = 1   -- same value on Linux and macOS
+-- At most this many reads per call: a search writes many `info` lines, and
+-- one read per poll let the pipe fill up, which blocks the engine.
+local MAX_READS = 16
 
 local function errnoString()
     return ffi.string(C.strerror(ffi.errno()))
@@ -109,24 +145,58 @@ function M.spawn(cmd, args)
     return a, b, c
 end
 
--- Non-blocking: call periodically (e.g. via UIManager:scheduleIn). Invokes
--- on_line(line) for every complete line currently buffered, and returns
--- immediately (0ms poll timeout) if nothing is available yet.
-function M.pollLines(fd, on_line)
-    pcall(function()
+-- Non-blocking: call periodically (e.g. via UIManager:scheduleIn). Reads
+-- what the engine has written so far (0 ms poll timeout) and calls
+-- on_line(line) for every complete line. `carry` is a table owned by the
+-- caller that keeps a partial line between calls (see splitLines).
+-- Returns the number of lines, or "eof" when the engine closed its end
+-- (it exited or crashed). Errors are logged, never raised.
+function M.pollLines(fd, on_line, carry)
+    carry = carry or {}
+    local lines, eof = {}, false
+    local ok, err = pcall(function()
         local pollfds = ffi.new("pollfd_t[1]")
-        pollfds[0].fd = fd
-        pollfds[0].events = POLLIN
-        if C.poll(pollfds, 1, 0) <= 0 or pollfds[0].revents == 0 then return end
-
-        local buf = ffi.new("char[?]", BUF_SZ)
-        local n = C.read(fd, buf, BUF_SZ - 1)
-        if n <= 0 then return end
-        local chunk = ffi.string(buf, n)
-        for line in chunk:gmatch("([^\n]*)\n") do
-            on_line(line)
+        local buf
+        for _ = 1, MAX_READS do
+            pollfds[0].fd = fd
+            pollfds[0].events = POLLIN
+            pollfds[0].revents = 0
+            if C.poll(pollfds, 1, 0) <= 0 or pollfds[0].revents == 0 then return end
+            buf = buf or ffi.new("char[?]", BUF_SZ)
+            local n = tonumber(C.read(fd, buf, BUF_SZ))
+            if n == 0 then eof = true; return end
+            if n < 0 then error("read: " .. errnoString()) end
+            for _, line in ipairs(M.splitLines(carry, ffi.string(buf, n))) do
+                lines[#lines + 1] = line
+            end
         end
     end)
+    if not ok then logger.warn("chess: UCI engine read failed:", err) end
+    for _, line in ipairs(lines) do
+        local ok_cb, cb_err = pcall(on_line, line)
+        if not ok_cb then logger.warn("chess: UCI engine line handler failed:", cb_err) end
+    end
+    if eof then return "eof" end
+    return #lines
+end
+
+-- Reaps the child `pid` without blocking (or blocking when `block` is set,
+-- only after a kill). True once it is gone (reaped now, or not our child
+-- any more), false while it still runs.
+function M.reap(pid, block)
+    if not pid then return true end
+    local ok, r = pcall(function()
+        return tonumber(C.waitpid(pid, nil, block and 0 or WNOHANG))
+    end)
+    if not ok then logger.warn("chess: waitpid failed:", r); return true end
+    return r ~= 0
+end
+
+-- Sends signal `sig` (default SIGKILL, 9) to `pid`.
+function M.kill(pid, sig)
+    if not pid or not has_kill then return end
+    local ok, err = pcall(function() C.kill(pid, sig or 9) end)
+    if not ok then logger.warn("chess: kill failed:", err) end
 end
 
 function M.writeLine(fd, line)
