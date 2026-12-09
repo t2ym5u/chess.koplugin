@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [1.4.8] - 2026-12-09
 
 ### Fixed
 - Undo against the computer could leave the board dead: playing Black,
@@ -10,6 +10,10 @@ All notable changes to this project will be documented in this file.
   to, and taps were ignored until New game. Undo now always ends on your
   move, or asks the computer for its move; the same goes for Redo. Undo
   while the computer is thinking takes back only your own move.
+
+### Changed
+- Picks up game-common 1.22.1: the category table knows the games released
+  on 2026-11-30.
 
 ## [1.4.7] - 2026-11-30
 
