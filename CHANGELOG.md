@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- Undo against the computer could leave the board dead: playing Black,
+  undoing the computer's first move left it to move with nothing asking it
+  to, and taps were ignored until New game. Undo now always ends on your
+  move, or asks the computer for its move; the same goes for Redo. Undo
+  while the computer is thinking takes back only your own move.
+
 ## [1.4.7] - 2026-11-30
 
 ### Changed

@@ -396,14 +396,11 @@ end
 function EchecsScreen:onUndo()
     self:_getEngine():cancelPending()
     self:cancelScheduled()  -- a game-end message for the undone move
-    local players = self.plugin:getSetting("players", 1)
-    -- In 1-player mode, undo twice (undo AI move and human move)
-    if players == 1 then
-        self.board:undoMove()  -- undo AI move (may be no-op if AI hasn't moved)
-        self.board:undoMove()  -- undo human move
-    else
-        self.board:undoMove()
-    end
+    -- Against the computer, undo back to a position where it is the human's
+    -- move: usually the AI's reply and the human's move, only the human's
+    -- move while the AI is still thinking (its search was just cancelled).
+    if not self.board:undoMove() then return end
+    while self:_isAITurn() and self.board:undoMove() do end
     self._time_forfeit = nil
     if self.clock then
         self.clock:syncTurn(self.board.turn)
@@ -412,6 +409,10 @@ function EchecsScreen:onUndo()
     self.plugin:saveState(self:serializeState())
     self.board_widget:refresh(self)
     self:updateStatus()
+    -- Undoing the AI's opening move (human playing Black) leaves it to move
+    -- again; left alone, taps were ignored on the AI's turn and the board
+    -- stayed dead until New game.
+    if self:_isAITurn() then self:triggerAI() end
 end
 
 -- ---------------------------------------------------------------------------
@@ -420,14 +421,10 @@ end
 
 function EchecsScreen:onRedo()
     self:_getEngine():cancelPending()
-    local players = self.plugin:getSetting("players", 1)
-    -- In 1-player mode, redo twice (redo human move and AI move), symmetric to onUndo
-    if players == 1 then
-        self.board:redoMove()
-        self.board:redoMove()
-    else
-        self.board:redoMove()
-    end
+    -- Symmetric to onUndo: against the computer, redo until it is the
+    -- human's move again, or ask the AI for its move if none is left to redo.
+    if not self.board:redoMove() then return end
+    while self:_isAITurn() and self.board:redoMove() do end
     if self.clock then
         self.clock:syncTurn(self.board.turn)
         if self.board.status ~= "playing" then self.clock:stop() end
@@ -437,6 +434,8 @@ function EchecsScreen:onRedo()
     self:updateStatus()
     if self.board.status ~= "playing" then
         self:onGameEnd()
+    elseif self:_isAITurn() then
+        self:triggerAI()
     end
 end
 
