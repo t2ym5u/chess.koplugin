@@ -22,6 +22,8 @@ local SQ_DARK    = Blitbuffer.COLOR_GRAY_9
 local SQ_SEL     = Blitbuffer.COLOR_LIGHT_GRAY
 local SQ_LASTMOV = Blitbuffer.COLOR_GRAY_B
 local DOT_COLOR  = Blitbuffer.COLOR_GRAY_3
+local SUGGEST    = Blitbuffer.COLOR_BLACK   -- frame of a suggested move's squares
+local SUGGEST_IN = Blitbuffer.COLOR_WHITE   -- its inner lining
 
 -- ---------------------------------------------------------------------------
 -- EchecsBoardWidget
@@ -35,6 +37,7 @@ local EchecsBoardWidget = GridWidgetBase:extend{
     rows         = 8,
     -- flipped: true → black's perspective (rank 1 at top)
     flipped      = false,
+    suggestion   = nil,   -- { fr, fc, tr, tc } marked by "Suggest a move", not played
 }
 
 function EchecsBoardWidget:init()
@@ -163,6 +166,22 @@ function EchecsBoardWidget:paintTo(bb, x, y)
             local piece = sq[br][bc]
             if piece ~= 0 then
                 ChessPieces.drawPiece(bb, px, py, pcw, pch, piece)
+            end
+
+            -- Suggested move: a thick black frame, lined in white so it
+            -- stands out from the pieces' own outlines, on its two squares.
+            local sug = self.suggestion
+            if sug and ((br == sug.fr and bc == sug.fc) or (br == sug.tr and bc == sug.tc)) then
+                local st = math.max(3, math.floor(math.min(pcw, pch) * 0.13))
+                local lw = math.max(1, math.floor(st / 2))
+                bb:paintRect(px + st,            py + st,            pcw - 2 * st, lw, SUGGEST_IN)
+                bb:paintRect(px + st,            py + pch - st - lw, pcw - 2 * st, lw, SUGGEST_IN)
+                bb:paintRect(px + st,            py + st,            lw, pch - 2 * st, SUGGEST_IN)
+                bb:paintRect(px + pcw - st - lw, py + st,            lw, pch - 2 * st, SUGGEST_IN)
+                bb:paintRect(px,             py,             pcw, st, SUGGEST)
+                bb:paintRect(px,             py + pch - st,  pcw, st, SUGGEST)
+                bb:paintRect(px,             py,             st, pch, SUGGEST)
+                bb:paintRect(px + pcw - st,  py,             st, pch, SUGGEST)
             end
         end
     end

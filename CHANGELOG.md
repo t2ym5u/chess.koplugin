@@ -2,6 +2,31 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.5.0] - 2026-12-09
+
+### Added
+- "Suggest a move" in the menu, against the computer on your turn: the
+  built-in engine looks for your best move at the Hard level (no longer than
+  its own Hard move, even when Stockfish plays) and frames its two squares
+  on the board without playing it. With the clock on, the time counts on
+  yours. The next move, undo, redo or new game clears it.
+
+### Fixed
+- The Engine menu said "Stockfish" on a reopened game while the built-in
+  engine was playing (Stockfish only starts when chosen in the menu): it now
+  shows the engine actually playing.
+- When Stockfish stops answering for good, the computer no longer waits for
+  it on every move: after two moves in a row with no answer in time (or at
+  once if it exits), Stockfish is stopped and the built-in engine plays the
+  rest of the session, with a message saying so. Choosing Stockfish again
+  in the menu restarts it; the saved engine choice is kept.
+
+### Changed
+- Picks up game-common 1.24.0: the shared Display setting (larger text,
+  thicker grid lines, landscape controls on the left), Records and Daily
+  Challenge solves, board zoom where cells are small.
+
+
 ## [1.4.9] - 2026-12-09
 
 ### Fixed

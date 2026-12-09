@@ -150,6 +150,10 @@ function EchecsScreen:buildLayout()
             { text = T(_("Clock: %1"), self:_clockLabel()),
               callback = function() self:openClockMenu() end },
         }
+        -- Only on the human's turn against the AI, right after "New game".
+        if self:canSuggest() then
+            table.insert(items, 2, { text = _("Suggest a move"), callback = function() self:onSuggest() end })
+        end
         if EngineUCI.binaryAvailable(UCI_BINARY_PATH) then
             items[#items + 1] = { text = T(_("Engine: %1"), self:_engineLabel()),
                                   callback = function() self:openEngineMenu() end }
@@ -201,6 +205,7 @@ function EchecsScreen:buildLayout()
     self.board_widget = EchecsBoardWidget:new{
         board        = self.board,
         flipped      = self._flipped or false,
+        suggestion   = self.suggestion,
         max_size     = math.min(budget_w, budget_h) - frame_extra,
         onCellAction = function(r, c) self:onCellTap(r, c) end,
     }
@@ -246,8 +251,21 @@ local ENGINE_LABELS = {
     uci  = _("Stockfish (UCI)"),
 }
 
-function EchecsScreen:_engineLabel()
+-- The engine actually playing, which menus show. "uci" stays saved when
+-- Stockfish stopped answering (it is the player's choice, and the hang may
+-- not come back), and Stockfish is only started by choosing it in the menu:
+-- on a screen just reopened, or after a hang, the built-in engine plays
+-- (_getEngine), so the menu says so -- it used to say Stockfish meanwhile.
+function EchecsScreen:_engineId()
     local id = self.plugin:getSetting("engine", "home")
+    if id == "uci" and not (self._uci_engine and self._uci_engine:isAvailable()) then
+        return "home"
+    end
+    return id
+end
+
+function EchecsScreen:_engineLabel()
+    local id = self:_engineId()
     return ENGINE_LABELS[id] or id
 end
 
@@ -261,6 +279,7 @@ function EchecsScreen:onCellTap(r, c)
     if self:_isAITurn() then return end
 
     local result = self.board:tapCell(r, c)
+    if result == "move" or result == "promo_needed" then self:clearSuggestion() end
 
     if result == "promo_needed" then
         self:showPromoDialog()
@@ -378,6 +397,7 @@ end
 
 function EchecsScreen:onNewGame()
     self:cancelScheduled()            -- the old game's end message
+    self:clearSuggestion()
     self:_cancelAI()  -- an AI move still pending belongs to the old game
     self.board:reset()
     self._time_forfeit = nil
@@ -413,6 +433,7 @@ end
 function EchecsScreen:onUndo()
     self:_cancelAI()
     self:cancelScheduled()  -- a game-end message for the undone move
+    self:clearSuggestion()
     -- Against the computer, undo back to a position where it is the human's
     -- move: usually the AI's reply and the human's move, only the human's
     -- move while the AI is still thinking (its search was just cancelled).
@@ -438,6 +459,8 @@ end
 
 function EchecsScreen:onRedo()
     self:_cancelAI()
+    self:cancelScheduled()  -- a suggestion still being worked out
+    self:clearSuggestion()
     -- Symmetric to onUndo: against the computer, redo until it is the
     -- human's move again, or ask the AI for its move if none is left to redo.
     if not self.board:redoMove() then return end
@@ -498,8 +521,15 @@ function EchecsScreen:triggerAI()
         end
         if err == "timeout" then
             -- Stockfish did not answer (stuck, crashed, or too slow on this
-            -- reader): this move comes from the built-in engine.
-            self:showMessage(_("Stockfish did not answer, using the built-in engine."))
+            -- reader): this move comes from the built-in engine. Once
+            -- EngineUCI gave up on it (it died, or timed out twice in a
+            -- row), so do the next ones, until Stockfish is chosen again.
+            local uci = self._uci_engine
+            if uci and not uci:isAvailable() then
+                self:showMessage(_("Stockfish is not answering: the built-in engine plays from now on."))
+            else
+                self:showMessage(_("Stockfish did not answer, using the built-in engine."))
+            end
             self:_homeEngine():requestMove(self.board, diff, onMove)
             return
         end
@@ -520,11 +550,66 @@ function EchecsScreen:triggerAI()
 end
 
 -- ---------------------------------------------------------------------------
+-- Suggest a move (1-player mode, on the human's turn)
+--
+-- The built-in engine searches for the human's side at the Hard level, with
+-- Hard's own depth and CPU budget, so a suggestion never takes longer than
+-- the built-in Hard move. It does so even when Stockfish plays: Stockfish
+-- answers asynchronously and may hang, and the built-in search keeps this
+-- short and predictable. Of equally good moves it takes the first, so the
+-- same position always gets the same answer. Deferred like the AI's move
+-- (with a clock, the time counts on the human's side); the board widget
+-- frames the two squares without playing the move, and the next move, undo,
+-- redo, new game or players change clears it.
+-- ---------------------------------------------------------------------------
+
+function EchecsScreen:canSuggest()
+    local board = self.board
+    return self.plugin:getSetting("players", 1) == 1
+        and board.status == "playing"
+        and not self._time_forfeit
+        and not board.promo_pending
+        and not self:_isAITurn()
+end
+
+-- Drops the mark and any suggestion still being worked out.
+function EchecsScreen:clearSuggestion()
+    self._suggest_seq = (self._suggest_seq or 0) + 1
+    self.suggestion = nil
+    if self.board_widget then self.board_widget.suggestion = nil end
+end
+
+function EchecsScreen:onSuggest()
+    if not self:canSuggest() then return end
+    self:clearSuggestion()
+    local seq = self._suggest_seq
+    self:updateStatus(_("Thinking…"))
+    self:schedule(0.05, function()
+        if seq == self._suggest_seq then self:showSuggestion() end
+    end)
+end
+
+function EchecsScreen:findSuggestion()
+    local L = ChessBoard.AI_LEVELS.hard
+    local m = self.board:getAIMove(L.depth, L.budget, { first = true })
+    return m and { fr = m.fr, fc = m.fc, tr = m.tr, tc = m.tc }
+end
+
+function EchecsScreen:showSuggestion()
+    local move = self:canSuggest() and self:findSuggestion()
+    if move then
+        self.suggestion = move
+        self.board_widget.suggestion = move
+    end
+    self:updateStatus()
+end
+
+-- ---------------------------------------------------------------------------
 -- Engine selection (home AI vs. optional Stockfish/UCI)
 -- ---------------------------------------------------------------------------
 
 function EchecsScreen:openEngineMenu()
-    local current = self.plugin:getSetting("engine", "home")
+    local current = self:_engineId()
     MenuHelper.openPickerMenu{
         title      = _("Engine"),
         items      = {
@@ -586,6 +671,7 @@ function EchecsScreen:openPlayersMenu()
         },
         current_id = players,
         on_select  = function(id)
+            self:clearSuggestion()
             self.plugin:saveSetting("players", id)
             if id == 1 then
                 self:openColorMenu()
@@ -608,6 +694,7 @@ function EchecsScreen:openColorMenu()
         },
         current_id = pc,
         on_select  = function(id)
+            self:clearSuggestion()
             self.plugin:saveSetting("player_color", id)
             -- Auto-flip board: black player should see black at bottom
             self._flipped = (id == "b")
@@ -686,6 +773,7 @@ end
 function EchecsScreen:_onClockTimeout(color)
     if self.board.status ~= "playing" or self._time_forfeit then return end
     self._time_forfeit = color
+    self:clearSuggestion()
     self:_updateClockDisplay()
     self.plugin:saveState(self:serializeState())
     self:updateStatus()
@@ -771,6 +859,8 @@ end
 -- ---------------------------------------------------------------------------
 
 function EchecsScreen:updateStatus(msg)
+    -- Any move clears the suggestion first, so this lasts until the next one.
+    if not msg and self.suggestion then msg = _("Suggested move highlighted") end
     local status
     if msg then
         status = msg
@@ -925,6 +1015,7 @@ function EchecsScreen:_readPGNFile(path)
         end
     end
 
+    self:clearSuggestion()
     self.board = new_board
     self._flipped = false
     self._time_forfeit = nil

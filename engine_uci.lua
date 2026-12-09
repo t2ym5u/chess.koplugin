@@ -30,6 +30,12 @@ local POLL_INTERVAL         = 0.1
 -- A search gets its movetime plus this much before the watchdog gives up on
 -- it (the reader is slow and the engine may answer a little late).
 local WATCHDOG_GRACE_SEC    = 2
+-- After this many timeouts in a row (no move answered in time between them)
+-- the engine is taken as hung for good: it is stopped and marked failed, so
+-- the screen plays the built-in engine from then on instead of waiting for
+-- the watchdog on every move. Two, not one: a search cut by the reader
+-- going to sleep, or one slow answer, should not drop Stockfish.
+local MAX_TIMEOUTS          = 2
 -- After "quit", how long the engine has to exit on its own before it is
 -- killed (checked every REAP_INTERVAL).
 local REAP_INTERVAL         = 0.2
@@ -53,6 +59,7 @@ function EngineUCI:new(binary_path)
     o._carry = { buf = "" }   -- partial line between two reads
     o._searches = 0           -- "go" sent whose "bestmove" has not come back yet
     o._request_id = 0         -- bumped per request / cancel: stale watchdogs do nothing
+    o._timeouts = 0           -- watchdog timeouts in a row
     return o
 end
 
@@ -139,6 +146,7 @@ function EngineUCI:_onLine(line)
         local mv = line:match("^bestmove%s+(%S+)")
         local cb = self.pending_callback
         self.pending_callback = nil
+        if cb then self._timeouts = 0 end
         self._request_id = self._request_id + 1   -- disarms the watchdog
         if cb then cb(mv) end
     end
@@ -171,6 +179,7 @@ function EngineUCI:start(on_ready)
     self.pid, self.read_fd, self.write_fd = pid, rfd, wfd
     self._carry = { buf = "" }
     self._searches = 0
+    self._timeouts = 0
     self.state = "starting"
     self._on_ready = on_ready
     self:_startPolling()
@@ -274,7 +283,8 @@ end
 
 -- difficulty: "easy" | "medium" | "hard". callback(move) gets the move (nil
 -- if the engine has none), or callback(nil, "timeout") when the engine did
--- not answer in time or died: the caller then picks another engine. Uses
+-- not answer in time or died: the caller then picks another engine (and,
+-- once isAvailable() is false, keeps it). Uses
 -- UCI_Elo if the engine advertises it (most modern Stockfish builds do),
 -- else a fixed movetime.
 function EngineUCI:requestMove(board, difficulty, callback)
@@ -308,14 +318,23 @@ function EngineUCI:requestMove(board, difficulty, callback)
     -- Watchdog: no bestmove in time (engine stuck, line lost, reader too
     -- slow) -> the search is stopped and the callback gets (nil, "timeout"),
     -- so the screen plays this move with the built-in engine instead of
-    -- waiting forever. A late bestmove is then dropped (_searches).
+    -- waiting forever. A late bestmove is then dropped (_searches). After
+    -- MAX_TIMEOUTS in a row the engine is stopped and marked failed
+    -- (isAvailable() false) until it is started again.
     UIManager:scheduleIn(movetime / 1000 + WATCHDOG_GRACE_SEC, function()
         if self._request_id ~= id or not self.pending_callback then return end
         logger.warn("chess: UCI engine gave no bestmove in time")
         local cb = self.pending_callback
         self.pending_callback = nil
         self._request_id = self._request_id + 1
-        self:_send("stop")
+        self._timeouts = self._timeouts + 1
+        if self._timeouts >= MAX_TIMEOUTS then
+            logger.warn("chess: UCI engine not answering, stopping it")
+            self:stop()
+            self.state = "failed"
+        else
+            self:_send("stop")
+        end
         cb(nil, "timeout")
     end)
 end

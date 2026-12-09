@@ -216,4 +216,64 @@ describe("UCI engine", function()
         assert.are.same({ 42, 9 }, fake.killed)
         assert.are.equal(0, pollsPending())
     end)
+
+    -- A Stockfish hung for good made every later move wait for the watchdog
+    -- (movetime + 2 s) again before the built-in engine played it.
+    describe("an engine that stops answering", function()
+        local function timeout(e)
+            local err
+            e:requestMove(board, "easy", function(_, x) err = x end)
+            advance(2.6)
+            assert.are.equal("timeout", err)
+        end
+
+        it("is stopped after two timeouts in a row", function()
+            local e = readyEngine()
+            timeout(e)
+            assert.is_true(e:isAvailable())
+            timeout(e)
+            assert.is_false(e:isAvailable())
+            assert.are.equal("failed", e.state)
+            assert.are.equal("quit", fake.written[#fake.written])
+            -- Nothing is left to wait for: no poll, no watchdog.
+            advance(10)
+            assert.are.equal(0, pollsPending())
+        end)
+
+        it("is kept when a move comes in time between two timeouts", function()
+            local e = readyEngine()
+            timeout(e)
+            local got
+            e:requestMove(board, "easy", function(m) got = m end)
+            fake.chunks = { "bestmove e2e4\n" }   -- the late answer of the timed-out search
+            advance(0.15)
+            fake.chunks = { "bestmove d2d4\n" }
+            advance(0.3)
+            assert.are.equal(D2D4, got)
+            timeout(e)
+            assert.is_true(e:isAvailable())
+        end)
+
+        it("a late answer does not count as one in time", function()
+            local e = readyEngine()
+            timeout(e)
+            fake.chunks = { "bestmove e2e4\n" }  -- late: the request is already gone
+            timeout(e)
+            assert.is_false(e:isAvailable())
+        end)
+
+        it("starts again when Stockfish is chosen again", function()
+            local e = readyEngine()
+            timeout(e)
+            timeout(e)
+            local ok
+            e:start(function(r) ok = r end)
+            fake.chunks = { "uciok\n" }
+            advance(0.5)
+            assert.is_true(ok)
+            assert.is_true(e:isAvailable())
+            timeout(e)
+            assert.is_true(e:isAvailable())   -- the count starts over
+        end)
+    end)
 end)

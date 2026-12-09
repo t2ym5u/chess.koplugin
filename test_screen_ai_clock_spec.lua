@@ -98,6 +98,51 @@ describe("chess screen", function()
         assert.are.equal("b", s.board.turn)
     end)
 
+    -- Once EngineUCI gave up on Stockfish (hung for good, or gone), the
+    -- built-in engine plays every later move at once, and says so once.
+    it("keeps the built-in engine once Stockfish gave up", function()
+        local s = newScreen({ players = 1, player_color = "b", engine = "uci" })
+        local uci_asked = 0
+        s._uci_engine = { state = "ready", cancelPending = function() end }
+        function s._uci_engine:isAvailable() return self.state == "ready" end
+        function s._uci_engine:requestMove(_, _, cb)
+            uci_asked = uci_asked + 1
+            self.state = "failed"
+            cb(nil, "timeout")
+        end
+        local home_asked = 0
+        s._home_engine = {
+            cancelPending = function() end,
+            requestMove = function(_, board, _, cb)
+                home_asked = home_asked + 1
+                cb(board:getLegalMoves()[1])
+            end,
+        }
+        s:triggerAI()
+        assert.are.same({ "Stockfish is not answering: the built-in engine plays from now on." }, s.messages)
+        assert.are.equal(1, home_asked)
+        -- The player moves; the computer's next move skips Stockfish.
+        local m = s.board:getLegalMoves()[1]
+        s.board:makeMove(m.fr, m.fc, m.tr, m.tc, m.promo_piece)
+        s:triggerAI()
+        assert.are.equal(1, uci_asked)
+        assert.are.equal(2, home_asked)
+        assert.are.equal(1, #s.messages)
+        -- The saved choice stays Stockfish; the menu shows what plays.
+        assert.are.equal("uci", s.plugin:getSetting("engine"))
+        assert.are.equal("home", s:_engineId())
+        s._uci_engine.state = "ready"
+        assert.are.equal("uci", s:_engineId())
+    end)
+
+    -- Stockfish only starts when chosen in the menu: on a reopened screen the
+    -- built-in engine plays, and the menu used to say "Stockfish" meanwhile.
+    it("shows the built-in engine while Stockfish has not been started", function()
+        local s = newScreen({ players = 1, player_color = "w", engine = "uci" })
+        s._uci_engine = nil
+        assert.are.equal("home", s:_engineId())
+    end)
+
     it("cancels the built-in fallback too on Undo", function()
         local s = newScreen({ players = 1, player_color = "w", engine = "uci" })
         local cancelled = {}

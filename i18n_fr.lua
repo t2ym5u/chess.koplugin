@@ -30,6 +30,8 @@ return {
     ["Stockfish engine activated."]      = { fr = "Moteur Stockfish activé.", es = "Motor Stockfish activado.", de = "Stockfish-Engine aktiviert." },
     ["Stockfish did not answer, using the built-in engine."]
                                   = { fr = "Stockfish n'a pas répondu, le moteur intégré joue ce coup.", es = "Stockfish no respondió, se usa el motor interno.", de = "Stockfish hat nicht geantwortet, die interne Engine wird verwendet." },
+    ["Stockfish is not answering: the built-in engine plays from now on."]
+                                  = { fr = "Stockfish ne répond plus : le moteur intégré joue désormais.", es = "Stockfish no responde: a partir de ahora juega el motor interno.", de = "Stockfish antwortet nicht: ab jetzt spielt die interne Engine." },
     ["Failed to connect to Stockfish engine. Falling back to the home engine."]
                                   = { fr = "Échec de connexion au moteur Stockfish. Retour au moteur maison.", es = "No se pudo conectar al motor Stockfish. Volviendo al motor interno.", de = "Verbindung zur Stockfish-Engine fehlgeschlagen. Rückgriff auf die interne Engine." },
     ["1 player (vs AI)"]         = { fr = "1 joueur (contre l'IA)", es = "1 jugador (contra la IA)", de = "1 Spieler (gegen KI)" },
@@ -56,4 +58,7 @@ return {
     ["Invalid PGN move: "]       = { fr = "Coup PGN invalide : ", es = "Jugada PGN no válida: ", de = "Ungültiger PGN-Zug: " },
     ["Game imported ("]          = { fr = "Partie importée (", es = "Partida importada (", de = "Partie importiert (" },
     ["moves"]                    = { fr = "coups", es = "jugadas", de = "Züge" },
+    ["Suggest a move"] = { fr = "Suggérer un coup", es = "Sugerir una jugada", de = "Zug vorschlagen" },
+    ["Thinking…"] = { fr = "Réflexion…", es = "Pensando…", de = "Denke nach…" },
+    ["Suggested move highlighted"] = { fr = "Coup suggéré en surbrillance", es = "Jugada sugerida resaltada", de = "Vorgeschlagener Zug hervorgehoben" },
 }

@@ -1583,7 +1583,10 @@ function ChessBoard:getAIMove(depth, budget, opts)
         end
     end
 
-    local best_move = chosen[math.random(#chosen)]
+    -- opts.first: the first of the equally best moves instead of a random
+    -- one, so the same position always gets the same answer ("Suggest a
+    -- move").
+    local best_move = opts.first and chosen[1] or chosen[math.random(#chosen)]
     if noisy and final_vals then
         best_move = self:_noisyChoice(final_legal, final_vals, maximizing, opts) or best_move
     end
